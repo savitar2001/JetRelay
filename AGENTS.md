@@ -5,9 +5,9 @@ JetRescue 是 Go + NATS JetStream 的任務派送與 DLQ／replay 練習專案�
 ## 專案現況
 
 - 任務經 producer 或 MCP server 發布；worker 依 policy 啟動 Claude Code agent，把結果發布到 `MISSION_RESULT` 後 ACK；listener 把耗盡投遞次數的任務隔離到 `MISSION_DLQ`。
-- PostgreSQL 只由 recorder 寫入：結果寫入 `tasks` 與 `task_results`，隔離紀錄寫入 `task_quarantines`（拿不到 `task_id` 的不寫入）。
-- 現有介面是終端命令與 MCP server（`http://localhost:8080/mcp`，工具 `submitTask`）。
-- **尚未實作，勿當成現有功能**：REST API、agent inbox、查詢結果的 MCP 工具、approval／decision 送交人類與核准後續跑的流程。
+- PostgreSQL 的資料由 recorder 寫入：任務送出時寫入 `tasks`，結果寫入 `task_results`，隔離紀錄寫入 `task_quarantines`（拿不到 `task_id` 的不寫入）。唯一例外是 `task_results.read_at`，由 MCP server 在結果被查詢時更新。
+- 現有介面是終端命令與 MCP server（`http://localhost:8080/mcp`，工具 `submitTask`、`getTask`、`listTasks`）。
+- **尚未實作，勿當成現有功能**：REST API、agent inbox、approval／decision 送交人類與核准後續跑的流程。
 
 ## 安全界線
 
@@ -51,13 +51,16 @@ docker compose exec -T app tail -n 100 /tmp/jetrescue-worker.log
 - 用可辨識的 `task_id`（如 `DLQ-AGENT-001`），比對操作前後的狀態與 payload；不要假設環境是空的。MCP 的 `task_id` 由 server 產生，需辨識時把標記寫在 `prompt` 開頭。
 - 測試 agent 優先用 `readonly` 與簡短 prompt。
 - 只驗證重送／DLQ 時用空 `prompt` 等無效任務，worker 會在啟動 agent 前失敗，不消耗額度。
-- 只驗證 recorder 時不需啟動 worker；重啟 recorder 不會重讀已 ACK 的訊息。
+- 只驗證 recorder 或 MCP 查詢時不需啟動 worker；重啟 recorder 不會重讀已 ACK 的訊息。
+- worker 停止時送出的任務會留在 `MISSION`，下次啟動 worker 就會執行並消耗額度；測試後告知使用者。
+- `getTask`、`listTasks` 會把查到的結果標記為已讀。只想查看使用者的資料時改用 `psql`。
 
 ### 判斷是否完成
 
 | 要確認的事 | 依據 | 不足以證明 |
 | --- | --- | --- |
 | 任務已處理 | worker 的 ACK 紀錄與 consumer 狀態 | producer 成功（只代表收到 PubAck）；`agent finished`（在發布結果之前記錄） |
+| 任務已入庫 | recorder 的 `task recorded` 與 `tasks` 的資料 | `submitTask` 回傳 `task_id`（只代表收到 PubAck） |
 | 結果已入庫 | recorder 的 `result recorded` 與 `task_results` 的資料 | `MISSION_RESULT` 有訊息 |
 | 任務已隔離 | 投遞次數耗盡後，listener 的 `message quarantined` 與對應 DLQ envelope | worker 記錄處理失敗 |
 | 隔離紀錄已入庫 | recorder 的 `quarantine recorded` 與 `task_quarantines` 的資料 | DLQ 有訊息 |
@@ -86,13 +89,16 @@ docker compose exec -T app tail -n 100 /tmp/jetrescue-worker.log
 | `task` | 任務、結果與隔離 payload，policy |
 | `messaging` | subject ↔ policy、結果 subject、發布任務 |
 | `agent` | 解析任務、啟動 claude CLI、發布結果 |
-| `store` | 寫入 PostgreSQL |
+| `store` | 讀寫 PostgreSQL |
 | `mcp` | MCP 工具 |
 
 ### 不可破壞的行為
 
 - worker 收到結果的 PubAck 後才 ACK 任務。發布失敗會重送並再執行一次 agent、消耗額度；改動結果發布流程時先確認 subject 符合 `result.mission.>`。
-- recorder 在資料庫 commit 成功後才 ACK；資料庫錯誤不 ACK，只有內容無法解析或缺少必要 ID 的訊息才 `Term`。寫入須可重複執行（`ON CONFLICT DO NOTHING`）。
+- recorder 在資料庫 commit 成功後才 ACK；資料庫錯誤不 ACK，只有內容無法解析或缺少必要 ID 的訊息才 `Term`。寫入須可重複執行（`ON CONFLICT DO NOTHING`）。任務與結果的到達順序不固定，兩者都要能先寫入 `tasks`。
+- 任務狀態先看結果、再看隔離紀錄：隔離後 replay 成功的任務是 `completed`。
+- `submitTask` 在發布前檢查 `submitted_from`。資料庫存不下的值會讓任務照跑、結果卻無法入庫，不得移除檢查。
+- MCP 輸出不得直接使用 `json.RawMessage`，SDK 會把它推導成整數陣列，導致輸出驗證失敗。
 - agent 透過 `claude -p` 執行並以 `CLAUDE_CODE_OAUTH_TOKEN` 認證；不得加 `--bare`（bare mode 不讀此 token），不改用需要 API key 的 SDK。
 
 ### 需要一起改的地方
@@ -101,7 +107,7 @@ docker compose exec -T app tail -n 100 /tmp/jetrescue-worker.log
 | --- | --- |
 | 新增 policy | `task/policy.go`、`messaging` 的 `SubjectFor` 與 `PolicyFromSubject`（兩者保持對稱）、`agent/policy.go` 的權限表、README |
 | 資料表 | 新增下一個編號的 migration（`up` 與 `down` 成對），不改已套用的檔案；同步 `store` 與 README |
-| 結果欄位 | `task.ResultMessage`、`agent`、`store`、README |
+| 結果欄位 | `task.ResultMessage`、`agent`、`store`、`mcp` 的 `GetTaskOutput`、README |
 | 設定 | `.env.example`、本機環境檔（保留使用者既有值）、README |
 
 ### 實作方式

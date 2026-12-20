@@ -6,9 +6,10 @@ import (
 )
 
 type Task struct {
-	ID     string        `json:"task_id"`
-	Prompt string        `json:"prompt"`
-	Attach []Attachement `json:"attachment,omitempty"`
+	ID            string        `json:"task_id"`
+	Prompt        string        `json:"prompt"`
+	Attach        []Attachement `json:"attachment,omitempty"`
+	SubmittedFrom string        `json:"submitted_from,omitempty"`
 }
 
 type Attachement struct {

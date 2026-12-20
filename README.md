@@ -5,7 +5,8 @@
 1. producer 或 MCP server 把任務發布到 `MISSION`。
 2. worker 依 subject 對應的 policy 啟動一個 Claude Code agent，把結果發布到 `MISSION_RESULT` 後才 ACK。
 3. 一直失敗的任務耗盡投遞次數後，由 listener 隔離到 `MISSION_DLQ`，可再 replay。
-4. recorder 把結果與隔離紀錄寫進 PostgreSQL。
+4. recorder 把任務、結果與隔離紀錄寫進 PostgreSQL。
+5. 送出任務的 agent 用 MCP 工具 `getTask`、`listTasks` 查回狀態與結果。
 
 ```mermaid
 flowchart LR
@@ -21,9 +22,11 @@ flowchart LR
     L --> D[MISSION_DLQ]
     D --> R[replayer]
     R -->|原 subject / payload| M
-    RS --> RC[recorder]
+    M -->|任務送出紀錄| RC[recorder]
+    RS --> RC
     D --> RC
     RC --> PG[(PostgreSQL)]
+    PG --> Q[MCP getTask / listTasks]
 ```
 
 ## 快速開始
@@ -61,7 +64,7 @@ docker compose exec app go run ./cmd/bootstrap
 | recorder | `docker compose exec app go run ./cmd/recorder` | `recorder started` |
 | MCP server | `docker compose exec app go run ./cmd/server` | `MCP HTTP server listening on :8080` |
 
-只用 producer 或 NATS CLI 發任務時，可以不啟動 MCP server。
+只用 producer 或 NATS CLI 發任務時，可以不啟動 MCP server。`getTask`、`listTasks` 讀的是資料庫，需要 recorder 運行才查得到新資料。
 
 ### 4. 送出第一個任務
 
@@ -78,7 +81,7 @@ worker 依序出現 `processing task`、`agent finished`，recorder 出現 `resu
 ### 任務格式
 
 ```json
-{"task_id":"A-1001","prompt":"今天天氣真好","attachment":[{"name":"spec","uri":"https://example.com/spec"}]}
+{"task_id":"A-1001","prompt":"今天天氣真好","attachment":[{"name":"spec","uri":"https://example.com/spec"}],"submitted_from":"<session_id>"}
 ```
 
 | 欄位 | 規則 |
@@ -86,6 +89,7 @@ worker 依序出現 `processing task`、`agent finished`，recorder 出現 `resu
 | `task_id` | 必填；只能包含英數字、`_`、`-`，同時作為 agent 工作目錄名稱 |
 | `prompt` | 必填、非空白 |
 | `attachment` | 選填；以「參考資料」清單附加在 prompt 後面，agent 不會自動下載 |
+| `submitted_from` | 選填；送出任務的 Claude Code session ID，供 `listTasks` 查詢 |
 
 經 producer 或 MCP 發送時，`task_id` 也是 JetStream 去重 ID，duplicate window 內重複發布不會產生新訊息。
 
@@ -118,13 +122,28 @@ MCP server 以 Streamable HTTP 提供 `http://localhost:8080/mcp`。在主機的
 claude mcp add --transport http jetrescue http://localhost:8080/mcp
 ```
 
-工具為 `submitTask`，`task_id` 由 server 產生，回傳 `task_id`、`stream`、`sequence`：
+| 工具 | 用途 |
+| --- | --- |
+| `submitTask` | 送出任務 |
+| `getTask` | 用 `task_id` 查詢一個任務的狀態與結果 |
+| `listTasks` | 用 `submitted_from` 查詢同一個 session 送出的任務 |
+
+查詢工具的用法見[用 MCP 查詢](#用-mcp-查詢)。`submitTask` 的 `task_id` 由 server 產生，回傳 `task_id`、`stream`、`sequence`：
 
 | 參數 | 意義 |
 | --- | --- |
 | `prompt` | 必填；任務內容 |
 | `policy` | 必填；`decision`、`approval`、`scoped`、`readonly` 其中之一，其他值回傳錯誤 |
 | `attachment` | 選填；`[{"name":"...","uri":"..."}]` |
+| `submitted_from` | 選填；呼叫者的 Claude Code session ID，只能包含英數字、`_`、`-`，最多 128 字元 |
+
+MCP server 無法自行得知呼叫者的 session ID，須由 agent 用 Bash 執行 `printenv CLAUDE_CODE_SESSION_ID` 取得後填入。未填時任務照常執行，只是不會出現在 `listTasks`。
+
+以 `claude -p` 非互動執行時，須先允許這條指令與工具，否則取不到 session ID：
+
+```bash
+claude -p "<prompt>" --allowedTools "mcp__jetrescue__submitTask,Bash(printenv CLAUDE_CODE_SESSION_ID)"
+```
 
 ## 查看結果
 
@@ -132,9 +151,26 @@ claude mcp add --transport http jetrescue http://localhost:8080/mcp
 
 | 訊息 | 來源 | 代表 |
 | --- | --- | --- |
+| `task recorded` | recorder | 任務已寫入 `tasks`，此時起可用 MCP 查到 |
 | `agent finished` | worker | agent 執行完畢，結果尚未發布 |
 | `mission processed and acknowledged` | worker | 結果已存入 `MISSION_RESULT`，並已送出任務的 ACK |
 | `result recorded` | recorder | 結果已寫入 PostgreSQL，結果訊息已 ACK |
+
+### 用 MCP 查詢
+
+`getTask` 傳入 `task_id`，`listTasks` 傳入 `submitted_from`。`listTasks` 回傳最新 20 筆，每筆欄位與 `getTask` 相同；還有更舊的任務時 `truncated` 為 `true`。
+
+| `status` | 意義 |
+| --- | --- |
+| `completed` | 已完成，附上最新一次執行的結果 |
+| `quarantined` | 已隔離，附上 `quarantine_ids`；需要人工 replay |
+| `pending` | 排隊中或執行中，目前無法區分 |
+| `not_found` | 查無任務；剛送出的任務可能短暫查不到（只有 `getTask` 會回傳） |
+
+- 隔離後 replay 成功的任務顯示 `completed`。
+- 查到結果就視為已讀，第一次查詢的時間記錄在 `task_results.read_at`。
+
+### 用終端查詢
 
 查詢資料庫中最近的結果：
 
@@ -171,7 +207,7 @@ docker compose exec nats-tools nats consumer info MISSION MISSION_WORKER
 | `permission_denials` | 被攔下的工具呼叫；沒有時為 `[]` |
 | `submitted_at` | 任務存入 `MISSION` 的時間；replay 的任務是 replay 的時間 |
 | `completed_at` | agent 完成的時間 |
-| `submitted_from` | 發出任務的 session；目前沒有來源，訊息中會省略，資料庫存為 NULL |
+| `submitted_from` | 送出任務的 session ID；未提供時訊息中省略，資料庫存為 NULL |
 
 ## 重送、隔離與 replay
 
@@ -242,7 +278,7 @@ docker compose exec nats-tools nats consumer info MISSION_MAX_DELIVERY_EVENTS MI
 | `MISSION_MAX_DELIVER` | `3` | 同一訊息最多投遞幾次，包含第一次；須為正整數 |
 | `CLAUDE_CODE_OAUTH_TOKEN` | 空 | worker 啟動 agent 時使用的 Claude 訂閱 token |
 | `POSTGRES_DB`、`POSTGRES_USER`、`POSTGRES_PASSWORD` | 空 | 必填；資料庫名稱、帳號、密碼 |
-| `DATABASE_URL` | 空 | 必填；`postgres://<USER>:<PASSWORD>@postgres:5432/<DB>?sslmode=disable`，供 migrate 與 recorder 連線，須與 `POSTGRES_*` 一致；密碼含 `@`、`/` 等符號時要做 URL 編碼 |
+| `DATABASE_URL` | 空 | 必填；`postgres://<USER>:<PASSWORD>@postgres:5432/<DB>?sslmode=disable`，供 migrate、recorder 與 MCP server 連線，須與 `POSTGRES_*` 一致；密碼含 `@`、`/` 等符號時要做 URL 編碼 |
 
 `POSTGRES_*` 只在 `postgres-data` volume 第一次初始化時生效；之後改這些值，不會更新既有資料庫的帳號或密碼。
 
@@ -303,9 +339,11 @@ docker compose down
 | `exec: "claude": executable file not found` | 容器仍是舊 image；執行 `docker compose up -d --build`，再用 `docker compose exec app claude --version` 確認 |
 | agent 執行失敗、提示未登入 | 確認 `.env.dev` 已設定 `CLAUDE_CODE_OAUTH_TOKEN`，並已 `--force-recreate` 容器 |
 | 同一任務重複執行 agent | 檢查 worker 是否出現 `publish task to ...` 錯誤；結果發布失敗時任務不會 ACK，重送後 agent 會再跑一次 |
+| `getTask` 一直是 `not_found` 或 `pending` | `not_found` 先確認 recorder 正在運行；`pending` 再確認 worker 正在運行 |
+| `listTasks` 查不到任務 | 送出時沒有填 `submitted_from`，或 session ID 不同；改用 `getTask` 查 |
 | 沒進 DLQ | 確認訊息會讓 worker 失敗、已等到投遞次數耗盡、listener 正在運行 |
-| recorder 停在 `ping database` | 檢查 `DATABASE_URL` 與 `docker compose ps postgres` |
-| 結果或隔離紀錄沒寫進資料庫 | 確認 recorder 正在運行；出現 `record result failed` 或 `record quarantine failed` 時，資料庫錯誤約 30 秒後重送，內容無法解析或缺少必要 ID 的訊息不再重送 |
+| recorder 或 MCP server 停在 `ping database` | 檢查 `DATABASE_URL` 與 `docker compose ps postgres` |
+| 任務、結果或隔離紀錄沒寫進資料庫 | 確認 recorder 正在運行；出現 `record task failed`、`record result failed` 或 `record quarantine failed` 時，資料庫錯誤約 30 秒後重送，內容無法解析或缺少必要 ID 的訊息不再重送 |
 
 ## 架構
 
@@ -334,17 +372,18 @@ docker compose down
 | --- | --- | --- | --- |
 | `MISSION_WORKER` | `MISSION`，過濾 `mission.created.*` | worker | 結果發布成功後 |
 | `MISSION_DLQ_COLLECTOR` | `MISSION_MAX_DELIVERY_EVENTS` | listener | 寫入 DLQ 後 |
+| `MISSION_TASK_RECORDER` | `MISSION`，過濾 `mission.created.*` | recorder | 寫入資料庫後 |
 | `MISSION_RESULT_COLLECTOR` | `MISSION_RESULT` | recorder | 寫入資料庫後 |
 | `MISSION_DLQ_RECORDER` | `MISSION_DLQ` | recorder | 寫入資料庫後 |
 
-只有 `MISSION_WORKER` 限制投遞次數。listener 或 recorder 停機期間，訊息會留在 stream，重啟後繼續處理。
+只有 `MISSION_WORKER` 限制投遞次數。listener 或 recorder 停機期間，訊息會留在 stream，重啟後繼續處理。recorder 的 consumer 第一次建立時會從頭讀取，補寫 stream 中既有的紀錄。
 
 ### 資料表
 
 | 資料表 | 內容 |
 | --- | --- |
-| `tasks` | 任務 ID、送出者與送出時間；目前在收到結果時才寫入 |
-| `task_results` | 每次執行的結果，主鍵為 `executor_session_id`，`task_id` 參照 `tasks` |
+| `tasks` | 任務 ID、送出者與送出時間；任務送出時寫入，結果先到時由結果補寫 |
+| `task_results` | 每次執行的結果，主鍵為 `executor_session_id`，`task_id` 參照 `tasks`；`read_at` 由 MCP server 在結果第一次被查詢時寫入 |
 | `task_quarantines` | 被隔離的任務，主鍵為 `quarantine_id`；只收錄拿得到 `task_id` 的訊息 |
 
 ### 專案結構
@@ -366,15 +405,15 @@ docker compose down
 │   ├── server/                   # MCP HTTP server（:8080/mcp）
 │   ├── worker/                   # 交給 agent 處理，發布結果後 ACK
 │   ├── advisory-listener/        # 找回重試耗盡的訊息並發布至 DLQ
-│   ├── recorder/                 # 將結果與隔離紀錄寫入 PostgreSQL 後 ACK
+│   ├── recorder/                 # 將任務、結果與隔離紀錄寫入 PostgreSQL 後 ACK
 │   └── replayer/                 # 依 DLQ sequence 發布回原 subject
 └── internal/
     ├── config/                   # 載入與驗證 NATS、consumer 與資料庫設定
     ├── task/                     # 任務、結果與隔離 payload、policy 定義
     ├── messaging/                # policy ↔ subject 對應、結果 subject、發布任務
     ├── agent/                    # 解析任務、依 policy 啟動 claude CLI、發布結果
-    ├── store/                    # 將結果與隔離紀錄寫入 PostgreSQL
-    └── mcp/                      # MCP server 與 submitTask 工具
+    ├── store/                    # 讀寫 PostgreSQL：任務、結果、隔離紀錄與狀態查詢
+    └── mcp/                      # MCP server 與 submitTask、getTask、listTasks 工具
 ```
 
 ## 開發與目前限制
@@ -385,8 +424,10 @@ docker compose exec app go build ./cmd/...
 
 此命令只確認所有入口可以編譯，實際行為請依前面的流程驗證。
 
-- 只有成功完成與被隔離的任務會寫進資料庫，等待中、執行中的任務還查不到，也沒有查詢結果的 MCP 工具。
-- 被隔離的任務不會寫入 `tasks`，因此查不到送出者。
+- `pending` 不區分排隊中與執行中。
+- `submitted_from` 由呼叫者自行填寫，只用於查詢，不能當作身分驗證；能連上 MCP server 的人都能查詢任何任務。
+- `submitted_from` 的格式只在 `submitTask` 檢查；直接用 NATS CLI 發布資料庫存不下的值時，recorder 會持續重試而無法寫入。
+- `listTasks` 不限制回應大小；資料庫錯誤會原樣回傳給呼叫者，內容包含資料庫帳號與主機名稱。
 - `approval` 被攔下的操作會記錄在 `permission_denials`，但與 `decision` 的請示一樣尚未送交人類，也沒有核准後續跑的流程。
 - `readonly` 實測下 Claude Code 仍會執行 `pwd`、`ls` 等唯讀 shell 指令，權限比工具清單寬。
 - agent 工作目錄是空的，`attachment` 只以文字附在 prompt 中。

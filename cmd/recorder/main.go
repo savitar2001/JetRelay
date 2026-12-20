@@ -28,6 +28,10 @@ const (
 	missionDLQStreamName   = "MISSION_DLQ"
 	missionDLQRecorderName = "MISSION_DLQ_RECORDER"
 
+	missionStreamName       = "MISSION"
+	missionTaskRecorderName = "MISSION_TASK_RECORDER"
+	missionTaskSubject      = "mission.created.*"
+
 	operationTimeout = 10 * time.Second
 )
 
@@ -93,6 +97,24 @@ func main() {
 		log.Fatal("create or update DLQ recorder consumer: ", err)
 	}
 
+	missionStream, err := js.Stream(setupCtx, missionStreamName)
+	if err != nil {
+		log.Fatal("get mission stream: ", err)
+	}
+
+	taskRecorder, err := missionStream.CreateOrUpdateConsumer(
+		setupCtx,
+		jetstream.ConsumerConfig{
+			Durable:       missionTaskRecorderName,
+			FilterSubject: missionTaskSubject,
+			DeliverPolicy: jetstream.DeliverAllPolicy,
+			AckPolicy:     jetstream.AckExplicitPolicy,
+		},
+	)
+	if err != nil {
+		log.Fatal("create or update task recorder consumer: ", err)
+	}
+
 	databaseURL, err := config.LoadDB()
 	if err != nil {
 		log.Fatal("load DB config: ", err)
@@ -152,6 +174,27 @@ func main() {
 	}
 	defer dlqConsumerCtx.Stop()
 
+	taskConsumerCtx, err := taskRecorder.Consume(func(taskMsg jetstream.Msg) {
+		if err := taskMessage(pool, taskMsg); err != nil {
+			slog.Error("record task failed", "error", err, "subject", taskMsg.Subject())
+			return
+		}
+
+		ackCtx, cancelAck := context.WithTimeout(context.Background(), operationTimeout)
+		defer cancelAck()
+
+		if err := taskMsg.DoubleAck(ackCtx); err != nil {
+			slog.Error("ack task message", "error", err, "subject", taskMsg.Subject())
+			return
+		}
+
+		slog.Info("task recorded", "subject", taskMsg.Subject())
+	})
+	if err != nil {
+		log.Fatal("start task recorder consumer: ", err)
+	}
+	defer taskConsumerCtx.Stop()
+
 	shutdownCtx, stop := signal.NotifyContext(
 		context.Background(),
 		os.Interrupt,
@@ -165,6 +208,8 @@ func main() {
 		"consumer", missionResultCollectorName,
 		"dlq_stream", missionDLQStreamName,
 		"dlq_consumer", missionDLQRecorderName,
+		"task_stream", missionStreamName,
+		"task_consumer", missionTaskRecorderName,
 	)
 
 	<-shutdownCtx.Done()
@@ -258,4 +303,51 @@ func decodeQuarantine(data []byte) (quarantineID, taskID string, err error) {
 	}
 
 	return envelope.QuarantineID, original.TaskID, nil
+}
+
+func taskMessage(
+	pool *pgxpool.Pool,
+	taskMsg jetstream.Msg,
+) error {
+	taskID, submittedFrom, err := decodeTask(taskMsg.Data())
+	if err != nil {
+		// 內容不會因為重送而變好，直接終止；原文仍保存在 MISSION
+		if termErr := taskMsg.Term(); termErr != nil {
+			slog.Error("terminate task message", "error", termErr, "subject", taskMsg.Subject())
+		}
+		return err
+	}
+
+	meta, err := taskMsg.Metadata()
+	if err != nil {
+		return fmt.Errorf("read metadata of task %s: %w", taskID, err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
+	defer cancel()
+
+	if err := store.SaveTask(ctx, pool, taskID, submittedFrom, meta.Timestamp); err != nil {
+		return err
+	}
+
+	slog.Info("task saved", "task_id", taskID, "subject", taskMsg.Subject())
+
+	return nil
+}
+
+func decodeTask(data []byte) (taskID, submittedFrom string, err error) {
+	// 只取需要的欄位：其他欄位格式錯誤時，仍然能記錄任務已送出
+	var submitted struct {
+		TaskID        string `json:"task_id"`
+		SubmittedFrom string `json:"submitted_from"`
+	}
+	if err := json.Unmarshal(data, &submitted); err != nil {
+		return "", "", fmt.Errorf("decode task: %w", err)
+	}
+
+	if submitted.TaskID == "" {
+		return "", "", errors.New("task_id is required")
+	}
+
+	return submitted.TaskID, submitted.SubmittedFrom, nil
 }

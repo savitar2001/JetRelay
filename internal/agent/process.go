@@ -74,7 +74,7 @@ func Process(ctx context.Context, msg jetstream.Msg, heartbeat time.Duration, js
 		PermissionDenials: denials,
 		CompletedAt:       time.Now().UTC(),
 		SubmittedAt:       meta.Timestamp,
-		SubmittedFrom:     "",
+		SubmittedFrom:     input.SubmittedFrom,
 	})
 
 	if err != nil {
