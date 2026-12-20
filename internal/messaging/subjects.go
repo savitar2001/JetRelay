@@ -7,10 +7,12 @@ import (
 )
 
 const (
-	MissionDecisionSubject = "mission.created.decision"
-	MissionApprovalSubject = "mission.created.approval"
-	MissionScopedSubject   = "mission.created.scoped"
-	MissionReadOnlySubject = "mission.created.readonly"
+	MissionDecisionSubject     = "mission.created.decision"
+	MissionApprovalSubject     = "mission.created.approval"
+	MissionScopedSubject       = "mission.created.scoped"
+	MissionReadOnlySubject     = "mission.created.readonly"
+	MissionResultStreamPattern = "result.mission.>"
+	MissionResultSubject       = "result.mission"
 )
 
 func PolicyFromSubject(subject string) (task.Policy, error) {
@@ -26,4 +28,8 @@ func PolicyFromSubject(subject string) (task.Policy, error) {
 	default:
 		return "", fmt.Errorf("no policy for subject %q", subject)
 	}
+}
+
+func ResultSubjectFor(subjectSuffix string) string {
+	return MissionResultSubject + "." + subjectSuffix
 }

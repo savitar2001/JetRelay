@@ -59,7 +59,7 @@ func main() {
 	defer stop()
 
 	consumerCtx, err := consumer.Consume(func(msg jetstream.Msg) {
-		if err := agent.Process(shutdownCtx, msg, natsConfig.MissionConsumer.AckWait/2); err != nil {
+		if err := agent.Process(shutdownCtx, msg, natsConfig.MissionConsumer.AckWait/2, js); err != nil {
 			slog.Error(
 				"process mission failed; message remains unacknowledged",
 				"error", err,
@@ -79,7 +79,7 @@ func main() {
 		}
 
 		slog.Info(
-			"mission processed and acknowlede",
+			"mission processed and acknowledged",
 			"subject", msg.Subject(),
 		)
 	})

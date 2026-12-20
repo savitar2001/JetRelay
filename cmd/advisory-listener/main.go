@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"app/internal/config"
+	"app/internal/task"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -34,26 +35,6 @@ type maxDeliverAdvisory struct {
 	StreamSeq  uint64    `json:"stream_seq"`
 	Deliveries uint64    `json:"deliveries"`
 	Timestamp  time.Time `json:"timestamp"`
-}
-
-type quarantinedMessage struct {
-	QuarantineID string    `json:"quarantine_id"`
-	QuarantineAt time.Time `json:"quarantine_at"`
-
-	Source quarantinedSource `json:"source"`
-
-	PayloadBase64 string `json:"payload_base64"`
-}
-
-type quarantinedSource struct {
-	Stream      string              `json:"stream"`
-	Consumer    string              `json:"consumer"`
-	Subject     string              `json:"subject"`
-	StreamSeq   uint64              `json:"stream_seq"`
-	Deliveries  uint64              `json:"deliveries"`
-	PublishedAt time.Time           `json:"published_at"`
-	FailedAt    time.Time           `json:"failed_at"`
-	Headers     map[string][]string `json:"header,omitempty"`
 }
 
 func main() {
@@ -155,6 +136,7 @@ func main() {
 
 	slog.Info("advisory listener stopped")
 }
+
 func quarantineMessage(
 	js jetstream.JetStream,
 	eventMsg jetstream.Msg,
@@ -162,7 +144,7 @@ func quarantineMessage(
 	var advisory maxDeliverAdvisory
 
 	if err := json.Unmarshal(eventMsg.Data(), &advisory); err != nil {
-		return "", fmt.Errorf("decode max=delivery adviosry: %w", err)
+		return "", fmt.Errorf("decode max-delivery advisory: %w", err)
 	}
 
 	if advisory.Stream == "" {
@@ -195,7 +177,7 @@ func quarantineMessage(
 	originalMsg, err := sourceStream.GetMsg(ctx, advisory.StreamSeq)
 	if err != nil {
 		return "", fmt.Errorf(
-			"get source meddage %q sequence %d: %w",
+			"get source message %q sequence %d: %w",
 			advisory.Stream,
 			advisory.StreamSeq,
 			err,
@@ -209,10 +191,10 @@ func quarantineMessage(
 		advisory.StreamSeq,
 	)
 
-	envelope := quarantinedMessage{
+	envelope := task.QuarantinedMessage{
 		QuarantineID: quarantineID,
 		QuarantineAt: time.Now().UTC(),
-		Source: quarantinedSource{
+		Source: task.QuarantinedSource{
 			Stream:      advisory.Stream,
 			Consumer:    advisory.Consumer,
 			Subject:     originalMsg.Subject,

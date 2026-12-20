@@ -1,0 +1,7 @@
+BEGIN;
+
+DROP TABLE IF EXISTS task_quarantines;
+DROP TABLE IF EXISTS task_results;
+DROP TABLE IF EXISTS tasks;
+
+COMMIT;

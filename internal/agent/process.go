@@ -17,7 +17,7 @@ import (
 
 var validTaskID = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
-func Process(ctx context.Context, msg jetstream.Msg, heartbeat time.Duration) error {
+func Process(ctx context.Context, msg jetstream.Msg, heartbeat time.Duration, js jetstream.JetStream) error {
 	var input task.Task
 
 	if err := json.Unmarshal(msg.Data(), &input); err != nil {
@@ -31,6 +31,8 @@ func Process(ctx context.Context, msg jetstream.Msg, heartbeat time.Duration) er
 	if strings.TrimSpace(input.ID) == "" {
 		return errors.New("task id is required")
 	}
+
+	subject := messaging.ResultSubjectFor(input.ID)
 
 	if strings.TrimSpace(input.Prompt) == "" {
 		return errors.New("no prompt what are you doing")
@@ -48,9 +50,35 @@ func Process(ctx context.Context, msg jetstream.Msg, heartbeat time.Duration) er
 
 	slog.Info("processing task", "task_id", input.ID, "policy", policy)
 
+	meta, err := msg.Metadata()
+	if err != nil {
+		return err
+	}
+
 	result, err := Run(ctx, input, policy)
 	if err != nil {
 		return fmt.Errorf("run agent for task %s: %w", input.ID, err)
+	}
+
+	denials := result.Denials
+	if denials == nil {
+		denials = []task.Denial{}
+	}
+
+	payload, err := json.Marshal(task.ResultMessage{
+		TaskID:            input.ID,
+		ExecutorSessionID: result.SessionID,
+		Result:            result.Text,
+		TotalCostUSD:      result.CostUSD,
+		NumTurns:          result.NumTurns,
+		PermissionDenials: denials,
+		CompletedAt:       time.Now().UTC(),
+		SubmittedAt:       meta.Timestamp,
+		SubmittedFrom:     "",
+	})
+
+	if err != nil {
+		return err
 	}
 
 	slog.Info(
@@ -62,6 +90,11 @@ func Process(ctx context.Context, msg jetstream.Msg, heartbeat time.Duration) er
 		"result_chars", len(result.Text),
 		"pending_approvals", len(result.Denials),
 	)
+
+	_, err = js.Publish(ctx, subject, payload, jetstream.WithMsgID(result.SessionID))
+	if err != nil {
+		return fmt.Errorf("publish task to %s: %w", subject, err)
+	}
 
 	return nil
 }

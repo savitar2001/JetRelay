@@ -17,13 +17,13 @@ import (
 const runTimeout = 30 * time.Minute
 
 type cliResult struct {
-	Subtype           string   `json:"subtype"`
-	IsError           bool     `json:"is_error"`
-	Result            string   `json:"result"`
-	SessionID         string   `json:"session_id"`
-	TotalCostUSD      float64  `json:"total_cost_usd"`
-	NumTurns          int      `json:"num_turns"`
-	PermissionDenials []Denial `json:"permission_denials"`
+	Subtype           string        `json:"subtype"`
+	IsError           bool          `json:"is_error"`
+	Result            string        `json:"result"`
+	SessionID         string        `json:"session_id"`
+	TotalCostUSD      float64       `json:"total_cost_usd"`
+	NumTurns          int           `json:"num_turns"`
+	PermissionDenials []task.Denial `json:"permission_denials"`
 }
 
 type Result struct {
@@ -31,12 +31,7 @@ type Result struct {
 	Text      string
 	CostUSD   float64
 	NumTurns  int
-	Denials   []Denial
-}
-
-type Denial struct {
-	ToolName  string          `json:"tool_name"`
-	ToolInput json.RawMessage `json:"tool_input"`
+	Denials   []task.Denial
 }
 
 func Run(ctx context.Context, input task.Task, policy task.Policy) (Result, error) {

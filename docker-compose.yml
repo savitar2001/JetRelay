@@ -10,11 +10,15 @@ services:
       - "8080:8080"
     command: tail -f /dev/null
     depends_on:
-      - nats
+      nats:
+        condition: service_started
+      migrate:
+        condition: service_completed_successfully
     env_file:
       - .env.${APP_ENV:-dev}
     environment:
       APP_ENV: ${APP_ENV:-dev}
+
   nats:
     image: nats@sha256:026a66a4497c6d7d3eed741781770099c48c755bf3a55b6950d76dd210596eb3
     ports:
@@ -35,6 +39,34 @@ services:
     environment:
       APP_ENV: ${APP_ENV:-dev}
 
+  postgres:
+    image: postgres:18.7
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    env_file:
+      - .env.${APP_ENV:-dev}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  migrate:
+    image: migrate/migrate:v4.18.1
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./migrations:/migrations:ro
+    env_file:
+      - .env.${APP_ENV:-dev}
+    entrypoint: ["sh", "-c", "exec migrate -path /migrations -database \"$$DATABASE_URL\" up"]
+    restart: "no"
+
 volumes:
   nats-lab-data:
     name: nats-lab-data
+  postgres-data:
+    name: postgres-data
