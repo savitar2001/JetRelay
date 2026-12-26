@@ -1,0 +1,12 @@
+# secrets
+.env*
+
+# markdown file 
+**/*.md
+
+# git
+.git
+.gitignore
+
+# ai setting
+.claude
