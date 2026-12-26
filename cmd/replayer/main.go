@@ -117,11 +117,11 @@ func main() {
 
 	replayMsg.Header.Set("Nats-Msg-Id", replayMessageID)
 	replayMsg.Header.Set(
-		"X-JetRescue-Replay-Id",
+		"X-JetRelay-Replay-Id",
 		*replayRequestID,
 	)
 	replayMsg.Header.Set(
-		"X-JetRescue-Quarantine-Id",
+		"X-JetRelay-Quarantine-Id",
 		envelope.QuarantineID,
 	)
 

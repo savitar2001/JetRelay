@@ -1,6 +1,6 @@
 # Agent 操作指南
 
-JetRescue 是 Go + NATS JetStream 的任務派送與 DLQ／replay 練習專案。設定、命令、資料流與排錯以 `README.md` 為準，本檔只列 agent 額外須遵守的規則。
+JetRelay 是 Go + NATS JetStream 的任務派送與 DLQ／replay 練習專案。設定、命令、資料流與排錯以 `README.md` 為準，本檔只列 agent 額外須遵守的規則。
 
 ## 專案現況
 
@@ -32,11 +32,11 @@ JetRescue 是 Go + NATS JetStream 的任務派送與 DLQ／replay 練習專案�
 worker、listener、recorder 與 MCP server 不會自行結束。優先用終端工具的背景 session 並保留 session ID；不支援時改用容器背景執行並寫日誌：
 
 ```bash
-docker compose exec -d app sh -c 'exec go run ./cmd/worker > /tmp/jetrescue-worker.log 2>&1'
-docker compose exec -d app sh -c 'exec go run ./cmd/advisory-listener > /tmp/jetrescue-listener.log 2>&1'
-docker compose exec -d app sh -c 'exec go run ./cmd/recorder > /tmp/jetrescue-recorder.log 2>&1'
-docker compose exec -d app sh -c 'exec go run ./cmd/server > /tmp/jetrescue-server.log 2>&1'
-docker compose exec -T app tail -n 100 /tmp/jetrescue-worker.log
+docker compose exec -d app sh -c 'exec go run ./cmd/worker > /tmp/jetrelay-worker.log 2>&1'
+docker compose exec -d app sh -c 'exec go run ./cmd/advisory-listener > /tmp/jetrelay-listener.log 2>&1'
+docker compose exec -d app sh -c 'exec go run ./cmd/recorder > /tmp/jetrelay-recorder.log 2>&1'
+docker compose exec -d app sh -c 'exec go run ./cmd/server > /tmp/jetrelay-server.log 2>&1'
+docker compose exec -T app tail -n 100 /tmp/jetrelay-worker.log
 ```
 
 - 啟動前先用 `docker compose exec -T app ps -eo pid,args` 確認是否已在運行，避免重複啟動或覆蓋日誌。
@@ -74,7 +74,7 @@ docker compose exec -T app tail -n 100 /tmp/jetrescue-worker.log
 ### 回報結果
 
 - agent 最後的回覆從 `task_results.result` 或 `MISSION_RESULT` 的訊息讀取全文，不要只依 worker log 的 `result_chars` 推斷。
-- 回報權限行為時，以容器內 session 檔 `/root/.claude/projects/-tmp-jetrescue-<task_id>/<session_id>.jsonl` 的工具呼叫為準：`readonly` 實測仍會執行 `pwd`、`ls` 等唯讀 Bash，不得回報為只能用 Read／Grep／Glob。
+- 回報權限行為時，以容器內 session 檔 `/root/.claude/projects/-tmp-jetrelay-<task_id>/<session_id>.jsonl` 的工具呼叫為準：`readonly` 實測仍會執行 `pwd`、`ls` 等唯讀 Bash，不得回報為只能用 Read／Grep／Glob。
 - 回報實際執行的命令、觀察結果與未完成項目，明確指出環境阻擋或既有錯誤。
 
 ## 修改程式

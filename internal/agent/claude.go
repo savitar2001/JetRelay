@@ -41,7 +41,7 @@ func Run(ctx context.Context, input task.Task, policy task.Policy) (Result, erro
 	}
 
 	// 每個任務建立一個獨立目錄，避免agent碰到 /app代碼
-	workDir := filepath.Join(os.TempDir(), "jetrescue", input.ID)
+	workDir := filepath.Join(os.TempDir(), "jetrelay", input.ID)
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
 		return Result{}, fmt.Errorf("create work dir: %w", err)
 	}

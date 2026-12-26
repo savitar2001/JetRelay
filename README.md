@@ -1,4 +1,4 @@
-# JetRescue
+# JetRelay
 
 用 NATS JetStream 練習任務派送、失敗重送、隔離與重新發布，並由 Claude Code agent 實際執行任務。
 
@@ -104,7 +104,7 @@ policy 決定發布的 subject，也決定 agent 的權限：
 | `approval` | `mission.created.approval` | 只讀；寫入、修改、執行會被攔下，記錄為待人類允許的操作 |
 | `decision` | `mission.created.decision` | 只讀加 WebSearch、WebFetch；只整理請示，不自行決定 |
 
-每個任務以容器內的 `/tmp/jetrescue/<task_id>` 為工作目錄，與 `/app` 的程式碼分開。
+每個任務以容器內的 `/tmp/jetrelay/<task_id>` 為工作目錄，與 `/app` 的程式碼分開。
 
 ### 用 producer 發送
 
@@ -119,7 +119,7 @@ docker compose exec app go run ./cmd/producer
 MCP server 以 Streamable HTTP 提供 `http://localhost:8080/mcp`。在主機的 Claude Code 加入此 server：
 
 ```bash
-claude mcp add --transport http jetrescue http://localhost:8080/mcp
+claude mcp add --transport http jetrelay http://localhost:8080/mcp
 ```
 
 | 工具 | 用途 |
@@ -142,7 +142,7 @@ MCP server 無法自行得知呼叫者的 session ID，須由 agent 用 Bash 執
 以 `claude -p` 非互動執行時，須先允許這條指令與工具，否則取不到 session ID：
 
 ```bash
-claude -p "<prompt>" --allowedTools "mcp__jetrescue__submitTask,Bash(printenv CLAUDE_CODE_SESSION_ID)"
+claude -p "<prompt>" --allowedTools "mcp__jetrelay__submitTask,Bash(printenv CLAUDE_CODE_SESSION_ID)"
 ```
 
 ## 查看結果
@@ -187,7 +187,7 @@ docker compose exec nats-tools nats stream get MISSION_RESULT --last-for result.
 列出完整執行過程（含工具呼叫）的 Claude Code session 檔：
 
 ```bash
-docker compose exec app sh -c 'ls /root/.claude/projects/-tmp-jetrescue-<task_id>/'
+docker compose exec app sh -c 'ls /root/.claude/projects/-tmp-jetrelay-<task_id>/'
 ```
 
 查詢 worker 的 pending／ack pending 狀態：
