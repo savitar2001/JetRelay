@@ -95,6 +95,7 @@ docker compose exec -T app tail -n 100 /tmp/jetrescue-worker.log
 ### 不可破壞的行為
 
 - worker 收到結果的 PubAck 後才 ACK 任務。發布失敗會重送並再執行一次 agent、消耗額度；改動結果發布流程時先確認 subject 符合 `result.mission.>`。
+- worker 以 `consumer.Next()` 一次領一則，處理完才領下一則。不得改回 `Consume` 或 `Messages`（加上 `PullMaxMessages(1)` 也不行）：預先領取的訊息在排隊時沒有 heartbeat，會重複執行並誤入 DLQ。要同時處理更多任務時，多啟動幾個 worker。
 - recorder 在資料庫 commit 成功後才 ACK；資料庫錯誤不 ACK，只有內容無法解析或缺少必要 ID 的訊息才 `Term`。寫入須可重複執行（`ON CONFLICT DO NOTHING`）。任務與結果的到達順序不固定，兩者都要能先寫入 `tasks`。
 - 任務狀態先看結果、再看隔離紀錄：隔離後 replay 成功的任務是 `completed`。
 - `submitTask` 在發布前檢查 `submitted_from`。資料庫存不下的值會讓任務照跑、結果卻無法入庫，不得移除檢查。

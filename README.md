@@ -338,7 +338,7 @@ docker compose down
 | 訊息沒被處理 | 確認 worker 正在運行，subject 為 `mission.created.<policy>`，且 `task_id`、`prompt` 符合規則 |
 | `exec: "claude": executable file not found` | 容器仍是舊 image；執行 `docker compose up -d --build`，再用 `docker compose exec app claude --version` 確認 |
 | agent 執行失敗、提示未登入 | 確認 `.env.dev` 已設定 `CLAUDE_CODE_OAUTH_TOKEN`，並已 `--force-recreate` 容器 |
-| 同一任務重複執行 agent | 檢查 worker 是否出現 `publish task to ...` 錯誤；結果發布失敗時任務不會 ACK，重送後 agent 會再跑一次 |
+| 同一任務重複執行 agent | 檢查 worker 是否出現 `publish task to ...` 錯誤；結果發布失敗時任務不會 ACK，重送後 agent 會再跑一次。任務執行中 NATS 重啟，也可能讓該任務再跑一次 |
 | `getTask` 一直是 `not_found` 或 `pending` | `not_found` 先確認 recorder 正在運行；`pending` 再確認 worker 正在運行 |
 | `listTasks` 查不到任務 | 送出時沒有填 `submitted_from`，或 session ID 不同；改用 `getTask` 查 |
 | 沒進 DLQ | 確認訊息會讓 worker 失敗、已等到投遞次數耗盡、listener 正在運行 |
@@ -376,7 +376,7 @@ docker compose down
 | `MISSION_RESULT_COLLECTOR` | `MISSION_RESULT` | recorder | 寫入資料庫後 |
 | `MISSION_DLQ_RECORDER` | `MISSION_DLQ` | recorder | 寫入資料庫後 |
 
-只有 `MISSION_WORKER` 限制投遞次數。listener 或 recorder 停機期間，訊息會留在 stream，重啟後繼續處理。recorder 的 consumer 第一次建立時會從頭讀取，補寫 stream 中既有的紀錄。
+只有 `MISSION_WORKER` 限制投遞次數。worker 一次只領一個任務，完成後才領下一個；需要同時處理多個任務時，可以啟動多個 worker。listener 或 recorder 停機期間，訊息會留在 stream，重啟後繼續處理。recorder 的 consumer 第一次建立時會從頭讀取，補寫 stream 中既有的紀錄。
 
 ### 資料表
 
