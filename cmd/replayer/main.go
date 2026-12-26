@@ -37,7 +37,7 @@ func main() {
 	dlqSequence := flag.Uint64(
 		"sequence",
 		0,
-		"DLQ stram sequence to replay",
+		"DLQ stream sequence to replay",
 	)
 
 	replayRequestID := flag.String(
@@ -80,7 +80,7 @@ func main() {
 
 	dlqStream, err := js.Stream(ctx, missionDLQStreamName)
 	if err != nil {
-		log.Fatal("get DLQ stram: ", err)
+		log.Fatal("get DLQ stream: ", err)
 	}
 
 	dlqMsg, err := dlqStream.GetMsg(ctx, *dlqSequence)

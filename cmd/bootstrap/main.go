@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"app/internal/config"
+	"app/internal/messaging"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -23,6 +24,8 @@ const (
 
 	missionMaxDeliveryEventsStreamName    = "MISSION_MAX_DELIVERY_EVENTS"
 	missionMaxDeliveryEventsStreamSubject = "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.MISSION.MISSION_WORKER"
+
+	missionResultStreamName = "MISSION_RESULT"
 )
 
 func main() {
@@ -58,6 +61,10 @@ func main() {
 		log.Fatal("ensure MISSION_MAX_DELIVERY_EVENTS stream: ", err)
 	}
 
+	if _, err := ensureMissionResultStream(ctx, js); err != nil {
+		log.Fatal("ensure MISSION_RESULT stream: ", err)
+	}
+
 	if err := ensureMissionWorker(ctx, stream, natsConfig.MissionConsumer); err != nil {
 		log.Fatal("ensure MISSION_WORKER consumer: ", err)
 	}
@@ -66,6 +73,7 @@ func main() {
 		"JetStream bootstrap completed",
 		"mission_stream", missionStreamName,
 		"dlq_stream", missionDLQStreamName,
+		"result_stream", missionResultStreamName,
 		"max_delivery_events_stream", missionMaxDeliveryEventsStreamName,
 		"consumer", missionWorkerName,
 	)
@@ -132,6 +140,18 @@ func ensureMissionMaxDeliveryEventsStream(
 	return ensureStream(ctx, js, jetstream.StreamConfig{
 		Name:      missionMaxDeliveryEventsStreamName,
 		Subjects:  []string{missionMaxDeliveryEventsStreamSubject},
+		Storage:   jetstream.FileStorage,
+		Retention: jetstream.LimitsPolicy,
+	})
+}
+
+func ensureMissionResultStream(
+	ctx context.Context,
+	js jetstream.JetStream,
+) (jetstream.Stream, error) {
+	return ensureStream(ctx, js, jetstream.StreamConfig{
+		Name:      missionResultStreamName,
+		Subjects:  []string{messaging.MissionResultStreamPattern},
 		Storage:   jetstream.FileStorage,
 		Retention: jetstream.LimitsPolicy,
 	})

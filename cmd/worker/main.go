@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"log/slog"
 	"os"
@@ -18,6 +19,8 @@ import (
 const (
 	missionStreamName = "MISSION"
 	missionWorkerName = "MISSION_WORKER"
+
+	retryDelay = time.Second
 )
 
 func main() {
@@ -58,39 +61,63 @@ func main() {
 	)
 	defer stop()
 
-	consumerCtx, err := consumer.Consume(func(msg jetstream.Msg) {
-		if err := agent.Process(shutdownCtx, msg, natsConfig.MissionConsumer.AckWait/2); err != nil {
-			slog.Error(
-				"process mission failed; message remains unacknowledged",
-				"error", err,
-				"subject", msg.Subject(),
-			)
+	slog.Info("MISSION worker started", "consumer", missionWorkerName)
 
-			return
+	// 一次只領一則，處理完才領下一則。不要改用 Consume 或 Messages：兩者會預先領取訊息，
+	// 排隊中的訊息沒有 heartbeat，超過 AckWait 就會重送，造成重複執行與誤入 DLQ；
+	// 即使設定 PullMaxMessages(1)，NATS 重新連線後仍會多領一則。
+	for shutdownCtx.Err() == nil {
+		msg, err := consumer.Next(jetstream.FetchContext(shutdownCtx))
+		if shutdownCtx.Err() != nil {
+			break
 		}
 
-		if err := msg.Ack(); err != nil {
-			slog.Error(
-				"ack mission message",
-				"error", err,
-				"subject", msg.Subject(),
-			)
-			return
+		if errors.Is(err, nats.ErrTimeout) {
+			continue // 目前沒有任務
 		}
 
-		slog.Info(
-			"mission processed and acknowlede",
-			"subject", msg.Subject(),
-		)
-	})
+		if err != nil {
+			if nc.IsClosed() {
+				log.Fatal("get next mission: ", err)
+			}
 
-	if err != nil {
-		log.Fatal("start consumer:", err)
+			slog.Warn("get next mission; retrying", "error", err)
+			select {
+			case <-shutdownCtx.Done():
+			case <-time.After(retryDelay):
+			}
+			continue
+		}
+
+		handleMission(shutdownCtx, msg, natsConfig.MissionConsumer.AckWait/2, js)
 	}
 
-	defer consumerCtx.Stop()
-
-	slog.Info("MISSION worker started", "consumer", missionWorkerName)
-	<-shutdownCtx.Done()
 	slog.Info("MISSION worker stopped")
+}
+
+func handleMission(ctx context.Context, msg jetstream.Msg, heartbeat time.Duration, js jetstream.JetStream) {
+	if err := agent.Process(ctx, msg, heartbeat, js); err != nil {
+		slog.Error(
+			"process mission failed; message remains unacknowledged",
+			"error", err,
+			"subject", msg.Subject(),
+		)
+
+		return
+	}
+
+	if err := msg.Ack(); err != nil {
+		slog.Error(
+			"ack mission message",
+			"error", err,
+			"subject", msg.Subject(),
+		)
+
+		return
+	}
+
+	slog.Info(
+		"mission processed and acknowledged",
+		"subject", msg.Subject(),
+	)
 }
