@@ -10,7 +10,7 @@ import (
 func NewServer() *mcpsdk.Server {
 	return mcpsdk.NewServer(
 		&mcpsdk.Implementation{
-			Name:    "jetrescue",
+			Name:    "jetrelay",
 			Version: "0.1.0",
 		},
 		nil,
