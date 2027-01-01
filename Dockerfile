@@ -22,7 +22,11 @@ FROM debian:trixie-slim AS prod
 RUN apt-get update && \
     apt-get install -y curl ca-certificates
 
-RUN curl -fsSL https://claude.ai/install.sh | bash
+RUN useradd -m -s /bin/false -u 10001 app
+
+USER 10001
+
+RUN curl -fsSL https://claude.ai/install.sh | bash -s 2.1.358
 
 COPY --from=build /output/cmd /usr/local/bin
 
@@ -30,4 +34,6 @@ COPY --from=migrate/migrate:v4.18.1 /usr/local/bin/migrate /usr/local/bin/migrat
 
 COPY migrations /usr/local/migrations
 
-ENV PATH="/root/.local/bin:${PATH}"
+ENV PATH="/home/app/.local/bin:${PATH}"
+
+ENV DISABLE_AUTOUPDATER=1

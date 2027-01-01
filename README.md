@@ -282,7 +282,7 @@ docker compose exec nats-tools nats consumer info MISSION_MAX_DELIVERY_EVENTS MI
 
 `POSTGRES_*` 只在 `postgres-data` volume 第一次初始化時生效；之後改這些值，不會更新既有資料庫的帳號或密碼。
 
-環境檔包含憑證，只保留在本機。`.env.dev` 已被忽略，自訂環境檔也須加入 `.gitignore`。
+環境檔包含憑證，只保留在本機。`.gitignore` 已忽略所有 `.env*`，只有 `.env.example` 會提交。
 
 ### 取得 Claude token
 
@@ -317,6 +317,36 @@ docker compose --env-file .env.testing up -d
 ```
 
 只在檔案內填入 `APP_ENV`，Compose 不會自動找到該檔案。
+
+## 用 production image 執行
+
+`Dockerfile` 的 `prod` stage 只包含編譯好的程式、migration SQL 與固定版本的 Claude Code CLI，以一般使用者 `app`（UID `10001`）執行。`docker-compose-prod.yml` 用它啟動整套服務，預設同樣讀取 `.env.dev`：
+
+```bash
+docker build --target prod -t jetrelay:latest .
+docker compose -f docker-compose-prod.yml up -d
+```
+
+與開發環境的差異：
+
+- bootstrap、migrate 與所有常駐程序都會自動執行，**包含會消耗 Claude 用量的 worker**。
+- 使用本機的 `jetrelay:latest`，不會自動建置；修改程式或 `Dockerfile` 後，需重新執行上面兩條命令。
+- 資料放在獨立的 `nats-lab-data-prod` 與 `postgres-data-prod` volume。
+- 只有 MCP server 對主機開放，位址是 `127.0.0.1:8080`；開發環境的 `app` 也使用 `8080`，兩者不能同時啟動。
+
+發送任務：
+
+```bash
+docker compose -f docker-compose-prod.yml exec nats-tools nats pub mission.created.readonly '{"task_id":"PROD-001","prompt":"請只回覆 OK，不要使用任何工具。"}'
+```
+
+Claude Code session 檔在 `worker` 容器的 `/home/app/.claude/projects/`。停止並保留資料：
+
+```bash
+docker compose -f docker-compose-prod.yml down
+```
+
+合併到 `main` 時，GitHub Actions 會建置 `linux/amd64` image 並推送到 `ghcr.io/savitar2001/jetrelay`，tag 為 `latest` 與 `sha-<commit>`。也可以在 Actions 頁面選擇分支手動建置；非 `main` 分支只會產生 `sha-<commit>`。
 
 ## 停止與排錯
 
@@ -392,8 +422,10 @@ docker compose down
 .
 ├── README.md                     # 使用、設定與排錯指南
 ├── AGENTS.md                     # agent 操作與修改本專案的規則
-├── Dockerfile                    # app 開發容器：Go + Claude Code CLI
-├── docker-compose.yml            # 服務與持久化 volume
+├── Dockerfile                    # dev stage：Go + Claude Code CLI；prod stage：編譯好的程式 + Claude Code CLI
+├── docker-compose.yml            # 開發環境的服務與持久化 volume
+├── docker-compose-prod.yml       # 用 production image 執行整套服務
+├── .github/workflows/            # 建置 production image 並推送到 GHCR
 ├── .env.example                  # 可提交的設定範例
 ├── .env.dev                      # 本機設定，不提交
 ├── bootstrap.sh                  # 容器內 bootstrap 的簡易入口
