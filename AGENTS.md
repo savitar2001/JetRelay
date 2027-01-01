@@ -26,6 +26,8 @@ JetRelay 是 Go + NATS JetStream 的任務派送與 DLQ／replay 練習專案。
 - 改 `Dockerfile` 後需 `up -d --build`。
 - 重建 `app` 或執行 `docker compose stop app` 會中止容器內所有程序與使用者開的 shell，先確認範圍。
 - 環境若原本由使用者啟動，結束任務時不要自行關閉。
+- `docker-compose-prod.yml` 執行 production image。`up -d` 會自動啟動 worker，積壓在 `MISSION` 的任務會立刻執行並消耗額度，啟動前先告知使用者。
+- production 環境使用本機的 `jetrelay:latest`，不會自動建置；驗證前先執行 `docker build --target prod -t jetrelay:latest .`，否則測到的是舊版本。
 
 ## 常駐程序
 
@@ -74,7 +76,7 @@ docker compose exec -T app tail -n 100 /tmp/jetrelay-worker.log
 ### 回報結果
 
 - agent 最後的回覆從 `task_results.result` 或 `MISSION_RESULT` 的訊息讀取全文，不要只依 worker log 的 `result_chars` 推斷。
-- 回報權限行為時，以容器內 session 檔 `/root/.claude/projects/-tmp-jetrelay-<task_id>/<session_id>.jsonl` 的工具呼叫為準：`readonly` 實測仍會執行 `pwd`、`ls` 等唯讀 Bash，不得回報為只能用 Read／Grep／Glob。
+- 回報權限行為時，以容器內 session 檔 `/root/.claude/projects/-tmp-jetrelay-<task_id>/<session_id>.jsonl` （production 的 `worker` 容器在 `/home/app/.claude/` 下）的工具呼叫為準：`readonly` 實測仍會執行 `pwd`、`ls` 等唯讀 Bash，不得回報為只能用 Read／Grep／Glob。
 - 回報實際執行的命令、觀察結果與未完成項目，明確指出環境阻擋或既有錯誤。
 
 ## 修改程式
@@ -101,6 +103,8 @@ docker compose exec -T app tail -n 100 /tmp/jetrelay-worker.log
 - `submitTask` 在發布前檢查 `submitted_from`。資料庫存不下的值會讓任務照跑、結果卻無法入庫，不得移除檢查。
 - MCP 輸出不得直接使用 `json.RawMessage`，SDK 會把它推導成整數陣列，導致輸出驗證失敗。
 - agent 透過 `claude -p` 執行並以 `CLAUDE_CODE_OAUTH_TOKEN` 認證；不得加 `--bare`（bare mode 不讀此 token），不改用需要 API key 的 SDK。
+- production image 以非 root 執行，`USER` 必須寫數字 UID，K8s 的 `runAsNonRoot` 才能確認。Claude CLI 安裝在家目錄，執行時也會寫入家目錄，所以安裝與執行須為同一個使用者，且家目錄必須存在。
+- production image 的 Claude CLI 固定版本並關閉自動更新；升級時改 `Dockerfile` 的版本號，重新建置後用一個 `readonly` 任務驗證。
 
 ### 需要一起改的地方
 
@@ -110,6 +114,7 @@ docker compose exec -T app tail -n 100 /tmp/jetrelay-worker.log
 | 資料表 | 新增下一個編號的 migration（`up` 與 `down` 成對），不改已套用的檔案；同步 `store` 與 README |
 | 結果欄位 | `task.ResultMessage`、`agent`、`store`、`mcp` 的 `GetTaskOutput`、README |
 | 設定 | `.env.example`、本機環境檔（保留使用者既有值）、README |
+| image 的使用者或家目錄 | `Dockerfile` 的 `useradd`、`USER`、`PATH`，README 與本檔的 session 路徑 |
 
 ### 實作方式
 
